@@ -1,12 +1,19 @@
 package net.satisfy.wildernature.core.entity;
 
+import com.mojang.serialization.Codec;
+import net.minecraft.Util;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.util.ByIdMap;
+import net.minecraft.util.RandomSource;
+import net.minecraft.util.StringRepresentable;
+import net.minecraft.world.DifficultyInstance;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.ai.attributes.Attribute;
@@ -19,6 +26,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.ServerLevelAccessor;
 import net.satisfy.wildernature.core.entity.ai.RandomAction;
 import net.satisfy.wildernature.core.entity.ai.RandomActionGoal;
 import net.satisfy.wildernature.core.entity.animation.ServerAnimationDurations;
@@ -27,11 +35,14 @@ import net.satisfy.wildernature.core.registry.SoundRegistry;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-public class FlamingoEntity extends Animal {
+import java.util.function.IntFunction;
+
+public class FlamingoEntity extends Animal implements VariantHolder<FlamingoEntity.Variant> {
     public final AnimationState idleAnimationState = new AnimationState();
     private int idleAnimationTimeout = 0;
     public AnimationState standAnimationState = new AnimationState();
 
+    private static final EntityDataAccessor<Integer> DATA_VARIANT = SynchedEntityData.defineId(FlamingoEntity.class, EntityDataSerializers.INT);
     private static final EntityDataAccessor<Boolean> STANDING = SynchedEntityData.defineId(FlamingoEntity.class, EntityDataSerializers.BOOLEAN);
 
     public FlamingoEntity(EntityType<? extends Animal> entityType, Level world) {
@@ -40,6 +51,14 @@ public class FlamingoEntity extends Animal {
 
     public static AttributeSupplier.@NotNull Builder createMobAttributes() {
         return Mob.createMobAttributes().add(Attributes.MOVEMENT_SPEED, 0.23000000417232513).add(Attributes.MAX_HEALTH, 10.0);
+    }
+
+    public void setVariant(Variant variant) {
+        this.entityData.set(DATA_VARIANT, variant.getId());
+    }
+
+    public @NotNull Variant getVariant() {
+        return Variant.byId(this.entityData.get(DATA_VARIANT));
     }
 
     @Nullable
@@ -122,12 +141,6 @@ public class FlamingoEntity extends Animal {
     }
 
     @Override
-    protected void defineSynchedData(SynchedEntityData.Builder builder) {
-        super.defineSynchedData(builder);
-        builder.define(STANDING, false);
-    }
-
-    @Override
     protected void updateWalkAnimation(float pPartialTick) {
         float f;
         if (this.getPose() == Pose.STANDING) {
@@ -162,5 +175,100 @@ public class FlamingoEntity extends Animal {
     @Override
     public boolean isFood(ItemStack stack) {
         return stack.is(ItemTags.FISHES);
+    }
+
+    @Override
+    protected void defineSynchedData(SynchedEntityData.Builder builder) {
+        super.defineSynchedData(builder);
+        builder.define(DATA_VARIANT, 0);
+        builder.define(STANDING, false);
+    }
+
+    @Override
+    public void addAdditionalSaveData(CompoundTag compoundTag) {
+        super.addAdditionalSaveData(compoundTag);
+        compoundTag.putInt("Variant", this.getVariant().getId());
+        compoundTag.putBoolean("Standing", this.isStanding());
+    }
+
+    @Override
+    public void readAdditionalSaveData(CompoundTag compoundTag) {
+        super.readAdditionalSaveData(compoundTag);
+        this.setVariant(Variant.byId(compoundTag.getInt("Variant")));
+        this.setStanding(compoundTag.getBoolean("Standing"));
+    }
+
+    public static class FlamingoGroupData extends AgeableMobGroupData {
+        public final Variant[] types;
+
+        public FlamingoGroupData(Variant... variants) {
+            super(false);
+            this.types = variants;
+        }
+
+        public Variant getVariant(RandomSource randomSource) {
+            return this.types[randomSource.nextInt(this.types.length)];
+        }
+    }
+
+    @Override
+    public @NotNull SpawnGroupData finalizeSpawn(
+            ServerLevelAccessor serverLevelAccessor, DifficultyInstance difficultyInstance, MobSpawnType mobSpawnType, @Nullable SpawnGroupData spawnGroupData
+    ) {
+        boolean bl = false;
+        RandomSource randomSource = serverLevelAccessor.getRandom();
+        if (spawnGroupData instanceof FlamingoGroupData) {
+            if (((FlamingoGroupData)spawnGroupData).getGroupSize() >= 2) {
+                bl = true;
+            }
+        } else {
+            spawnGroupData = new FlamingoGroupData(
+                    Variant.getSpawnVariant(randomSource), Variant.getSpawnVariant(randomSource)
+            );
+        }
+
+        this.setVariant(((FlamingoGroupData)spawnGroupData).getVariant(randomSource));
+        if (bl) {
+            this.setAge(-24000);
+        }
+
+        return super.finalizeSpawn(serverLevelAccessor, difficultyInstance, mobSpawnType, spawnGroupData);
+    }
+
+    public enum Variant implements StringRepresentable {
+        LUCY(0, "pink"),
+        WILD(1, "red"),
+        GOLD(2, "white");
+
+        private static final IntFunction<Variant> BY_ID = ByIdMap.continuous(Variant::getId, values(), ByIdMap.OutOfBoundsStrategy.ZERO);
+        public static final Codec<Variant> CODEC = StringRepresentable.fromEnum(Variant::values);
+        private final int id;
+        private final String name;
+
+        Variant(final int j, final String string2) {
+            this.id = j;
+            this.name = string2;
+        }
+
+        public int getId() {
+            return this.id;
+        }
+
+        public String getName() {
+            return this.name;
+        }
+
+        @Override
+        public @NotNull String getSerializedName() {
+            return this.name;
+        }
+
+        public static Variant byId(int i) {
+            return BY_ID.apply(i);
+        }
+
+        private static Variant getSpawnVariant(RandomSource randomSource) {
+            return Util.getRandom(values(), randomSource);
+        }
     }
 }
